@@ -390,6 +390,27 @@ function renderGate(){
     '<p class="summary" id="su-msg" style="margin:0"></p><button class="btn primary" type="submit" id="su-go">Create planner</button></form><button class="btn ghosty" data-act="signout">Sign out</button>';
   main.innerHTML=h+'</div>';
 }
+function importOps(base,data){
+  const ops=[];
+  ops.push([base+'family/stores',data&&data.stores?{prefs:data.stores.prefs||{},sections:data.stores.sections||{}}:{prefs:{},sections:{}}]);
+  ops.push([base+'family/profiles',data&&data.profiles&&data.profiles.dislikes?{dislikes:data.profiles.dislikes}:{dislikes:{}}]);
+  ops.push([base+'family/stats',data&&data.stats?data.stats:{}]);
+  if(data){
+    for(const [id,m] of Object.entries(data.meals||{})){const c=Object.assign({},m);delete c.photoId;ops.push([base+'meals/'+id,c]);}
+    for(const [id,w] of Object.entries(data.weeks||{}))ops.push([base+'weeks/'+id,w]);
+    for(const [id,it] of Object.entries(data.items||{}))ops.push([base+'items/'+id,it]);
+  }
+  return ops;
+}
+async function runOps(ops,onProgress){for(let i=0;i<ops.length;i+=400){const b=fs.batch();ops.slice(i,i+400).forEach(([p,d])=>b.set(fs.doc(p),d));if(onProgress)onProgress(Math.min(i+400,ops.length),ops.length);await b.commit();}}
+async function importIntoCurrent(raw){
+  const msg=document.getElementById('im-msg'),go=document.getElementById('im-go');
+  let data;try{data=JSON.parse(raw);if(!data||typeof data.meals!=='object')throw 0;}catch(e){msg.textContent='That doesn\'t look like a complete export. Copy it again and paste the whole thing.';return;}
+  go.disabled=true;go.textContent='Importing…';
+  try{await runOps(importOps('planners/'+planId+'/',data),(n,t)=>{msg.textContent='Saving… '+n+' of '+t;});
+    msg.textContent='';toast('Imported '+Object.keys(data.meals||{}).length+' meals.');closeSheet();}
+  catch(e){console.error(e);go.disabled=false;go.textContent='Import';msg.textContent=e&&e.code==='permission-denied'?'Your account doesn\'t have access to change this planner.':'Couldn\'t import. Check your connection and try again.';}
+}
 async function createPlanner(email2,raw){
   const msg=document.getElementById('su-msg'),go=document.getElementById('su-go');
   let data=null;
@@ -399,16 +420,8 @@ async function createPlanner(email2,raw){
   const pid=rid(12);const emails=[myEmail()];if(email2&&email2.toLowerCase()!==myEmail())emails.push(email2.toLowerCase());
   try{
     await fs.doc('planners/'+pid).set({memberEmails:emails,createdAt:Date.now()});
-    const base='planners/'+pid+'/';const ops=[];
-    ops.push([base+'family/stores',data&&data.stores?{prefs:data.stores.prefs||{},sections:data.stores.sections||{}}:{prefs:{},sections:{}}]);
-    ops.push([base+'family/profiles',data&&data.profiles&&data.profiles.dislikes?{dislikes:data.profiles.dislikes}:{dislikes:{}}]);
-    ops.push([base+'family/stats',data&&data.stats?data.stats:{}]);
-    if(data){
-      for(const [id,m] of Object.entries(data.meals||{})){const c=Object.assign({},m);delete c.photoId;ops.push([base+'meals/'+id,c]);}
-      for(const [id,w] of Object.entries(data.weeks||{}))ops.push([base+'weeks/'+id,w]);
-      for(const [id,it] of Object.entries(data.items||{}))ops.push([base+'items/'+id,it]);
-    }
-    for(let i=0;i<ops.length;i+=400){const b=fs.batch();ops.slice(i,i+400).forEach(([p,d])=>b.set(fs.doc(p),d));msg.textContent='Saving… '+Math.min(i+400,ops.length)+' of '+ops.length;await b.commit();}
+    const msgp=(n,t)=>{msg.textContent='Saving… '+n+' of '+t;};
+    await runOps(importOps('planners/'+pid+'/',data),msgp);
     try{localStorage.setItem('mp.plan',pid);}catch(e){}
     history.replaceState(null,'','#p='+pid);planId=pid;
     openPlanner(true);
@@ -430,7 +443,9 @@ function shareSheet(fresh){
     '<p class="summary" style="margin:0">On iPhone: open the link in Safari, tap Share, then Add to Home Screen. It opens full-screen like an app.</p>'+
     '<span class="lbl">Who can open it</span><div class="summary" style="margin:0">'+((plan&&plan.memberEmails)||[]).map(esc).join('<br>')+'</div>'+
     '<form id="addmember" class="inline"><input class="field" id="am-email" type="email" placeholder="Add a Google email" style="flex:1;min-width:180px"><button class="btn" type="submit">Add</button></form>'+
+    '<span class="lbl">Bring over the old planner</span><p class="summary" style="margin:0">Paste the export from the old Claude planner (Family → Export everything → Copy). Meals, weeks and list items with the same names are replaced.</p><textarea class="field" id="im-text" rows="4" style="font-size:12px;font-family:monospace" placeholder="Paste the export here"></textarea><p class="summary" id="im-msg" style="margin:0"></p><button class="btn primary" id="im-go">Import</button>'+
     '<span class="lbl">Signed in as</span><div class="inline"><span>'+esc(myEmail())+'</span><button class="btn sm" data-act="signout">Sign out</button></div>');
+  document.getElementById('im-go').onclick=()=>{const v=document.getElementById('im-text').value.trim();if(!v){document.getElementById('im-msg').textContent='Paste the export first.';return;}importIntoCurrent(v);};
   document.getElementById('pcopy').onclick=()=>{const ok=()=>toast('Link copied');if(navigator.clipboard&&navigator.clipboard.writeText)navigator.clipboard.writeText(link).then(ok,()=>toast('Press and hold the link to copy it.'));else toast('Press and hold the link to copy it.');};
 }
 
@@ -579,7 +594,7 @@ function renderMeals(){
 }
 function renderFamily(){
   const d=(S.profiles&&S.profiles.dislikes)||{};
-  let h='<button class="btn edit wide" data-act="share" style="margin:4px 0 12px">Share link, add people, sign out</button><p class="summary">Dislikes added here flag every meal that contains them, including meals you add later.</p>';
+  let h='<button class="btn edit wide" data-act="share" style="margin:4px 0 12px">Share link, import old planner, add people</button><p class="summary">Dislikes added here flag every meal that contains them, including meals you add later.</p>';
   for(const p of PEOPLE){
     const notes=[];for(const [id,m] of S.meals)for(const n of m.notes||[])if(n.who===p)notes.push({id,m,n});
     const flagged=[...S.meals.entries()].filter(([,m])=>flagsFor(m).some(f=>f.who===p));
