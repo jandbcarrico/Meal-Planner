@@ -50,7 +50,10 @@ service cloud.firestore {
     }
     match /planners/{pid} {
       allow get: if isMember(pid);
-      allow list: if false;
+      // Lets the app find "my planner" after sign-in, without needing the link
+      allow list: if request.auth != null
+        && request.auth.token.email_verified == true
+        && request.auth.token.email.lower() in resource.data.memberEmails;
       allow create: if request.auth != null
         && request.auth.token.email_verified == true
         && request.resource.data.memberEmails is list

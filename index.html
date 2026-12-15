@@ -264,7 +264,7 @@ const COMMON={
 };
 
 /* ---------- state ---------- */
-let db=null, fs=null, auth=null, planId=null, plan=null;
+let db=null, fs=null, auth=null, planId=null, plan=null, fromHash=false;
 const S={meals:new Map(),weeks:new Map(),items:new Map(),profiles:{},stats:{},storePrefs:{},sectionPrefs:{},storesExists:false,statsExists:false,profilesExists:false,
   ready:false,status:'connecting',tab:'week',weekId:defaultWeek(),listStore:'Kroger',mealFilter:'all',mealQuery:'',trayQuery:'',armed:null,
   gate:'loading',user:null};
@@ -427,13 +427,27 @@ async function createPlanner(email2,raw){
     openPlanner(true);
   }catch(e){console.error(e);go.disabled=false;go.textContent='Create planner';msg.textContent=e&&e.code==='permission-denied'?'The database refused it. Check that the new security rules were published in Firebase.':'Couldn\'t create it. Check your connection and try again.';}
 }
-function openPlanner(fresh){
+async function findMyPlanner(){
+  try{
+    const snap=await fs.collection('planners').where('memberEmails','array-contains',myEmail()).get();
+    if(snap.empty)return null;
+    const docs=snap.docs.map(d=>({id:d.id,at:(d.data()||{}).createdAt||0})).sort((a,b)=>a.at-b.at);
+    return docs[0].id;
+  }catch(e){console.error(e);return null;}
+}
+function rememberPlan(pid){planId=pid;try{localStorage.setItem('mp.plan',pid);}catch(e){}history.replaceState(null,'','#p='+pid);}
+async function locateAndOpen(){
+  S.gate='loading';render();
+  const pid=await findMyPlanner();
+  if(pid){rememberPlan(pid);openPlanner(false,true);}else{S.gate='setup';render();}
+}
+function openPlanner(fresh,noRetry){
   S.gate='loading';render();
   fs.doc('planners/'+planId).get().then(d=>{
-    if(!d.exists){S.gate='noaccess';render();return;}
+    if(!d.exists){if(!noRetry){locateAndOpen();return;}S.gate='noaccess';render();return;}
     plan=d.data();db=makeDb('planners/'+planId+'/');S.gate=null;S.status='connecting';render();subscribe();
     if(fresh)setTimeout(()=>shareSheet(true),300);
-  }).catch(e=>{console.error(e);S.gate=e&&e.code==='permission-denied'?'noaccess':'signin';render();});
+  }).catch(e=>{console.error(e);if(!noRetry&&e&&e.code==='permission-denied'){locateAndOpen();return;}S.gate=e&&e.code==='permission-denied'?'noaccess':'signin';render();});
 }
 function shareSheet(fresh){
   const link=planLink();
@@ -953,12 +967,13 @@ function boot(){
   firebase.initializeApp(window.FIREBASE_CONFIG);auth=firebase.auth();fs=firebase.firestore();
   try{fs.enablePersistence({synchronizeTabs:true}).catch(()=>{});}catch(e){}
   const m=location.hash.match(/p=([a-z0-9]+)/);
+  fromHash=!!m;
   try{planId=m?m[1]:localStorage.getItem('mp.plan');}catch(e){planId=m?m[1]:null;}
   if(planId){try{localStorage.setItem('mp.plan',planId);}catch(e){}if(!m)history.replaceState(null,'','#p='+planId);}
   auth.onAuthStateChanged(u=>{
     S.user=u;unsubs.forEach(x=>{try{x();}catch(e){}});unsubs=[];db=null;
     if(!u){S.gate='signin';render();return;}
-    if(!planId){S.gate='setup';render();return;}
+    if(!fromHash){locateAndOpen();return;}
     openPlanner(false);
   });
   window.addEventListener('online',()=>{if(S.status==='offline'){S.status='ok';render();}});
